@@ -1,81 +1,74 @@
-from PIL import Image
-import os
-import sys
+"""Convert every JPG in a folder to PNG."""
 
-def convert_jpg_to_png(input_folder, output_folder=None):
-    """
-    Convert all JPG files in the input folder to PNG format
-    
-    Args:
-        input_folder: Folder containing JPG files
-        output_folder: Folder to save PNG files (if None, uses input_folder)
-    """
-    # If no output folder is specified, use the input folder
-    if output_folder is None:
-        output_folder = input_folder
-    
-    # Create output folder if it doesn't exist
-    if not os.path.exists(output_folder):
-        os.makedirs(output_folder)
-        print(f"Created output folder: {output_folder}")
-    
-    # Count statistics
-    total_files = 0
-    converted_files = 0
-    skipped_files = 0
-    
-    # Get all files in the input folder
-    for filename in os.listdir(input_folder):
-        file_path = os.path.join(input_folder, filename)
-        
-        # Skip if not a file
-        if not os.path.isfile(file_path):
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from PIL import Image, ImageOps
+
+JPG_SUFFIXES = {".jpg", ".jpeg"}
+
+
+def convert_image(source: Path, target: Path) -> None:
+    """Save source as a PNG, applying its EXIF rotation."""
+    with Image.open(source) as image:
+        image = ImageOps.exif_transpose(image)
+        if image.mode not in ("L", "RGB"):
+            image = image.convert("RGB")  # PNG cannot store CMYK
+        try:
+            image.save(target, "PNG")
+        except BaseException:
+            target.unlink(missing_ok=True)  # don't leave a broken file behind
+            raise
+
+
+def convert_folder(
+    input_folder: Path, output_folder: Path, overwrite: bool = False
+) -> tuple[int, int, int]:
+    """Convert all JPGs in a folder. Return (converted, skipped, failed)."""
+    converted = skipped = failed = 0
+    written: set[Path] = set()
+    output_folder.mkdir(parents=True, exist_ok=True)
+
+    for source in sorted(input_folder.iterdir()):
+        if not source.is_file() or source.suffix.lower() not in JPG_SUFFIXES:
             continue
-            
-        # Check if it's a JPG file
-        lower_filename = filename.lower()
-        if lower_filename.endswith('.jpg') or lower_filename.endswith('.jpeg'):
-            total_files += 1
-            
-            # Generate output filename - replace extension with .png
-            base_name = os.path.splitext(filename)[0]
-            output_filename = f"{base_name}.png"
-            output_path = os.path.join(output_folder, output_filename)
-            
-            # Skip if output file already exists
-            if os.path.exists(output_path):
-                print(f"Skipping {filename} - output file already exists")
-                skipped_files += 1
-                continue
-                
-            try:
-                # Open the image
-                with Image.open(file_path) as img:
-                    # Convert and save as PNG
-                    print(f"Converting {filename} to PNG")
-                    img.save(output_path, 'PNG')
-                    converted_files += 1
-                    print(f"Saved as {output_filename}")
-            except Exception as e:
-                print(f"Error converting {filename}: {e}")
-                skipped_files += 1
-        
-    # Print summary
-    print(f"\nConversion complete!")
-    print(f"Total JPG files found: {total_files}")
-    print(f"Successfully converted: {converted_files}")
-    print(f"Skipped or failed: {skipped_files}")
+        target = output_folder / f"{source.stem}.png"
+        if target in written or (target.exists() and not overwrite):
+            print(f"Skipped {source.name}: {target.name} already exists")
+            skipped += 1
+            continue
+        try:
+            convert_image(source, target)
+        except (OSError, ValueError, Image.DecompressionBombError) as error:
+            print(f"Failed {source.name}: {error}", file=sys.stderr)
+            failed += 1
+        else:
+            print(f"Converted {source.name} -> {target.name}")
+            written.add(target)
+            converted += 1
+
+    return converted, skipped, failed
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("input_folder", type=Path, help="folder containing JPG files")
+    parser.add_argument("output_folder", type=Path, nargs="?", help="where to save PNGs (default: same folder)")
+    parser.add_argument("--overwrite", action="store_true", help="replace PNGs that already exist")
+    args = parser.parse_args(argv)
+
+    if not args.input_folder.is_dir():
+        parser.error(f"not a folder: {args.input_folder}")
+
+    converted, skipped, failed = convert_folder(
+        args.input_folder, args.output_folder or args.input_folder, args.overwrite
+    )
+    print(f"Done: {converted} converted, {skipped} skipped, {failed} failed")
+    return 1 if failed else 0
+
 
 if __name__ == "__main__":
-    # Check command line arguments
-    if len(sys.argv) > 1:
-        input_folder = sys.argv[1]
-        output_folder = sys.argv[2] if len(sys.argv) > 2 else None
-    else:
-        # Prompt for input if not provided via command line
-        input_folder = input("Enter the folder containing JPG files: ")
-        output_choice = input("Enter output folder (or press Enter to use the same folder): ")
-        output_folder = output_choice if output_choice else None
-    
-    # Run the conversion
-    convert_jpg_to_png(input_folder, output_folder)
+    sys.exit(main())
